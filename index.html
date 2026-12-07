@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stockfish 19 Lite</title>
+<link rel="stylesheet" href="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.css">
+<style>
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    margin: 0;
+    padding: 16px;
+    background: #1f2328;
+    color: #e6e6e6;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 12px; text-align: center; }
+  .layout {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 20px;
+    justify-content: center;
+    align-items: flex-start;
+  }
+  .board-wrap { width: min(92vw, 480px); }
+  #board {
+    width: 100%;
+    touch-action: manipulation;
+    -webkit-user-select: none;
+    user-select: none;
+    -webkit-touch-callout: none;
+  }
+  #board [data-square] { position: relative; }
+  #board [data-square].hl-sel {
+    box-shadow: inset 0 0 0 4px rgba(255, 200, 0, 0.95);
+  }
+  #board [data-square].hl-target::after {
+    content: "";
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    width: 28%;
+    height: 28%;
+    transform: translate(-50%, -50%);
+    border-radius: 50%;
+    background: rgba(0, 0, 0, 0.25);
+    pointer-events: none;
+  }
+  .palette {
+    width: 100%;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 10px;
+    justify-content: center;
+  }
+  .palette button {
+    background: #30363d;
+    border: 2px solid transparent;
+    border-radius: 8px;
+    padding: 4px 8px;
+    cursor: pointer;
+    min-width: 46px;
+    min-height: 46px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: #e6e6e6;
+    font-size: 0.9rem;
+  }
+  .palette button img { width: 40px; height: 40px; display: block; }
+  .palette button.active { border-color: #ffc800; background: #484f58; }
+  .panel { width: min(92vw, 320px); }
+  .panel label { display: block; margin: 10px 0; }
+  .panel select, .panel input[type="number"] {
+    margin-left: 6px;
+    padding: 4px 6px;
+    background: #30363d;
+    color: #e6e6e6;
+    border: 1px solid #484f58;
+    border-radius: 4px;
+  }
+  .panel input[type="range"] { width: 100%; }
+  .buttons, #editPanel { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+  button.action {
+    background: #2f81f7;
+    color: #fff;
+    border: none;
+    border-radius: 6px;
+    padding: 8px 12px;
+    cursor: pointer;
+    font-size: 0.95rem;
+  }
+  button.action:hover { background: #1f6feb; }
+  button.action.secondary { background: #30363d; }
+  button.action.secondary:hover { background: #484f58; }
+  button.action.active { background: #d29922; color: #111; }
+  .status { font-weight: 600; margin-bottom: 8px; min-height: 1.4em; }
+  .message { color: #ff8a80; min-height: 1.2em; margin-top: 8px; font-size: 0.9rem; }
+  .note { font-size: 0.85rem; color: #9da7b3; line-height: 1.4; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+
+<h1>Stockfish 19 Lite</h1>
+
+<div class="layout">
+  <div class="board-wrap">
+    <div id="board"></div>
+    <div id="palette" class="palette hidden"></div>
+  </div>
+
+  <div class="panel">
+    <div id="status" class="status">Loading engine…</div>
+
+    <label>Your color
+      <select id="color">
+        <option value="w">White</option>
+        <option value="b">Black</option>
+      </select>
+    </label>
+
+    <label>Skill level: <strong id="skillVal">10</strong> / 20
+      <input type="range" id="skill" min="0" max="20" step="1" value="10">
+    </label>
+
+    <label>Think time (seconds)
+      <input type="number" id="think" min="0.1" max="60" step="0.1" value="1">
+    </label>
+
+    <div class="buttons" id="mainButtons">
+      <button class="action" id="newGame">New game</button>
+      <button class="action secondary" id="flip">Flip board</button>
+      <button class="action secondary" id="editBtn">Edit position</button>
+    </div>
+
+    <div id="editPanel" class="hidden">
+      <button class="action" id="doneBtn">Done</button>
+      <button class="action secondary" id="cancelBtn">Cancel</button>
+      <button class="action secondary" id="turnBtn">Side to move: White</button>
+      <button class="action secondary" id="deleteBtn">Delete piece</button>
+      <button class="action secondary" id="clearBtn">Clear board</button>
+      <button class="action secondary" id="startBtn">Standard start</button>
+    </div>
+
+    <p class="note">
+      Tap a piece to see its legal moves, then tap a highlighted square to move.
+      In edit mode, choose a piece in the palette below the board and tap squares to place it.
+      Choose "None" to cancel placing and move pieces freely. Use "Delete piece" and then tap a piece to remove it.
+      Pawn promotion is automatic to queen.
+    </p>
+
+    <div id="message" class="message"></div>
+  </div>
+</div>
+
+<script src="https://code.jquery.com/jquery-3.7.1.min.js"></script>
+<script src="https://unpkg.com/@chrisoakman/chessboardjs@1.0.0/dist/chessboard-1.0.0.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.js"></script>
+<script>
+(function () {
+  const PIECE_THEME = 'https://chessboardjs.com/img/chesspieces/wikipedia/{piece}.png';
+  const FILES = 'abcdefgh';
+  const ENGINE_URL = 'stockfish-19-lite.js';
+  const PIECES = ['wK', 'wQ', 'wR', 'wB', 'wN', 'wP', 'bK', 'bQ', 'bR', 'bB', 'bN', 'bP'];
+
+  // State
+  let game = new Chess();
+  let pos = {};              // position used while editing
+  let editing = false;
+  let editTurn = 'w';
+  let palettePiece = null;   // null means "None"
+  let deleteMode = false;
+  let selected = null;
+  let targets = [];
+  let engineReady = false;
+  let engineBusy = false;
+  let awaitingBestmove = false;
+
+  // Board
+  const board = Chessboard('board', {
+    draggable: false,
+    position: 'start',
+    pieceTheme: PIECE_THEME
+  });
+
+  // Engine (Web Worker)
+  let worker = null;
+  try {
+    worker = new Worker(ENGINE_URL);
+    worker.onmessage = e => handleEngine(String(e.data));
+    worker.onerror = () => setMessage('Could not load stockfish-19-lite.js. Make sure it and stockfish-19-lite.wasm are in the same folder as this page.');
+    worker.postMessage('uci');
+    worker.postMessage('isready');
+  } catch (err) {
+    setMessage('Web Workers are not available in this browser or context.');
+  }
+
+  function handleEngine(line) {
+    if (line === 'readyok') {
+      engineReady = true;
+      sendSkill();
+      render();
+      maybeEngineMove();
+      return;
+    }
+    if (line.startsWith('bestmove')) {
+      engineBusy = false;
+      if (!awaitingBestmove) return;
+      awaitingBestmove = false;
+      const mv = line.split(' ')[1];
+      if (mv && mv !== '(none)' && !editing && game.turn() === engineColor()) {
+        const from = mv.slice(0, 2);
+        const to = mv.slice(2, 4);
+        const promo = mv.length > 4 ? mv[4] : undefined;
+        game.move({ from, to, promotion: promo });
+      }
+      render();
+    }
+  }
+
+  function sendSkill() {
+    if (worker && engineReady) {
+      worker.postMessage('setoption name Skill Level value ' + $('#skill').val());
+    }
+  }
+
+  function stopEngine() {
+    if (worker && awaitingBestmove) worker.postMessage('stop');
+    awaitingBestmove = false;
+    engineBusy = false;
+  }
+
+  function maybeEngineMove() {
+    if (editing || !engineReady || engineBusy || game.game_over()) return;
+    if (game.turn() !== engineColor()) return;
+    const seconds = parseFloat($('#think').val());
+    const ms = Math.round((isFinite(seconds) && seconds > 0 ? seconds : 1) * 1000);
+    engineBusy = true;
+    awaitingBestmove = true;
+    worker.postMessage('position fen ' + game.fen());
+    worker.postMessage('go movetime ' + ms);
+    render();
+  }
+
+  // Helpers
+  function playerColor() { return $('#color').val(); }
+  function engineColor() { return playerColor() === 'w' ? 'b' : 'w'; }
+
+  function positionFrom(g) {
+    const p = {};
+    for (let r = 1; r <= 8; r++) {
+      for (let f = 0; f < 8; f++) {
+        const sq = FILES[f] + r;
+        const pc = g.get(sq);
+        if (pc) p[sq] = pc.color + pc.type.toUpperCase();
+      }
+    }
+    return p;
+  }
+
+  function buildFen(p, turn) {
+    const rows = [];
+    for (let r = 8; r >= 1; r--) {
+      let row = '';
+      let empty = 0;
+      for (let f = 0; f < 8; f++) {
+        const pc = p[FILES[f] + r];
+        if (!pc) { empty++; continue; }
+        if (empty) { row += empty; empty = 0; }
+        const t = pc[1];
+        row += pc[0] === 'w' ? t : t.toLowerCase();
+      }
+      if (empty) row += empty;
+      rows.push(row);
+    }
+    let castling = '';
+    if (p.e1 === 'wK') {
+      if (p.h1 === 'wR') castling += 'K';
+      if (p.a1 === 'wR') castling += 'Q';
+    }
+    if (p.e8 === 'bK') {
+      if (p.h8 === 'bR') castling += 'k';
+      if (p.a8 === 'bR') castling += 'q';
+    }
+    return rows.join('/') + ' ' + turn + ' ' + (castling || '-') + ' - 0 1';
+  }
+
+  function validatePos(p) {
+    const vals = Object.values(p);
+    if (vals.filter(v => v === 'wK').length !== 1 || vals.filter(v => v === 'bK').length !== 1) {
+      return 'Each side needs exactly one king.';
+    }
+    return null;
+  }
+
+  function setMessage(text) {
+    $('#message').text(text || '');
+  }
+
+  function clearSelection() {
+    selected = null;
+    targets = [];
+  }
+
+  // Rendering
+  function render() {
+    const p = editing ? pos : positionFrom(game);
+    board.position(p, false);
+
+    $('#board [data-square]').removeClass('hl-sel hl-target');
+    if (selected) $('#board [data-square="' + selected + '"]').addClass('hl-sel');
+    targets.forEach(s => $('#board [data-square="' + s + '"]').addClass('hl-target'));
+
+    $('#status').text(statusText());
+
+    $('#palette button').each(function () {
+      const code = $(this).attr('data-p') || '';
+      const isActive = !deleteMode && (palettePiece || '') === code;
+      $(this).toggleClass('active', isActive);
+    });
+    $('#deleteBtn').toggleClass('active', deleteMode);
+  }
+
+  function statusText() {
+    if (editing) return 'Edit mode';
+    if (!engineReady) return 'Loading engine…';
+    if (game.in_checkmate()) return 'Checkmate. ' + (game.turn() === 'w' ? 'Black' : 'White') + ' wins.';
+    if (game.in_stalemate()) return 'Stalemate. Draw.';
+    if (game.in_draw()) return 'Draw.';
+    let s = (game.turn() === 'w' ? 'White' : 'Black') + ' to move';
+    if (game.in_check()) s += ' (check)';
+    if (engineBusy) s += ' · engine thinking…';
+    else if (game.turn() === playerColor()) s += ' · your move';
+    return s;
+  }
+
+  // Play mode
+  function userTap(sq) {
+    if (editing) return editTap(sq);
+    if (engineBusy || game.game_over()) return;
+    if (game.turn() !== playerColor()) return;
+
+    if (selected && targets.includes(sq)) {
+      makeUserMove(selected, sq);
+      return;
+    }
+
+    const pc = game.get(sq);
+    if (pc && pc.color === playerColor()) {
+      if (selected === sq) {
+        clearSelection();
+      } else {
+        selected = sq;
+        targets = game.moves({ square: sq, verbose: true }).map(m => m.to);
+      }
+      render();
+      return;
+    }
+
+    clearSelection();
+    render();
+  }
+
+  function makeUserMove(from, to) {
+    const piece = game.get(from);
+    const promotion = piece && piece.type === 'p' && (to[1] === '8' || to[1] === '1') ? 'q' : undefined;
+    game.move({ from, to, promotion });
+    clearSelection();
+    render();
+    maybeEngineMove();
+  }
+
+  // Edit mode
+  function editTap(sq) {
+    if (deleteMode) {
+      if (pos[sq]) delete pos[sq];
+      clearSelection();
+      render();
+      return;
+    }
+    if (palettePiece) {
+      pos[sq] = palettePiece;
+      clearSelection();
+      render();
+      return;
+    }
+    if (selected) {
+      if (selected === sq) {
+        clearSelection();
+      } else {
+        if (pos[selected]) {
+          pos[sq] = pos[selected];
+          delete pos[selected];
+        }
+        clearSelection();
+      }
+      render();
+      return;
+    }
+    if (pos[sq]) {
+      selected = sq;
+      targets = [];
+      render();
+    }
+  }
+
+  function enterEdit() {
+    stopEngine();
+    editing = true;
+    pos = positionFrom(game);
+    editTurn = game.turn();
+    palettePiece = null;
+    deleteMode = false;
+    clearSelection();
+    setMessage('');
+    $('#palette').removeClass('hidden');
+    $('#editPanel').removeClass('hidden');
+    $('#mainButtons').addClass('hidden');
+    updateTurnButton();
+    render();
+  }
+
+  function exitEdit() {
+    editing = false;
+    palettePiece = null;
+    deleteMode = false;
+    clearSelection();
+    $('#palette').addClass('hidden');
+    $('#editPanel').addClass('hidden');
+    $('#mainButtons').removeClass('hidden');
+    setMessage('');
+    render();
+    maybeEngineMove();
+  }
+
+  function finishEdit() {
+    const err = validatePos(pos);
+    if (err) { setMessage(err); return; }
+
+    const fen = buildFen(pos, editTurn);
+    const opposite = new Chess();
+    const oppTurn = editTurn === 'w' ? 'b' : 'w';
+    if (!opposite.load(buildFen(pos, oppTurn))) {
+      setMessage('Illegal position. Check for pawns on the first or last rank.');
+      return;
+    }
+    if (opposite.in_check()) {
+      setMessage('The side not to move is in check, which is illegal.');
+      return;
+    }
+    const test = new Chess();
+    if (!test.load(fen)) {
+      setMessage('Illegal position. Check for pawns on the first or last rank.');
+      return;
+    }
+    game = test;
+    exitEdit();
+  }
+
+  function updateTurnButton() {
+    $('#turnBtn').text('Side to move: ' + (editTurn === 'w' ? 'White' : 'Black'));
+  }
+
+  // Palette
+  function buildPalette() {
+    const $p = $('#palette').empty();
+    $p.append('<button type="button" data-p="">None</button>');
+    PIECES.forEach(code => {
+      $p.append(
+        '<button type="button" data-p="' + code + '">' +
+        '<img alt="' + code + '" src="' + PIECE_THEME.replace('{piece}', code) + '">' +
+        '</button>'
+      );
+    });
+  }
+
+  $('#palette').on('click', 'button', function () {
+    palettePiece = $(this).attr('data-p') || null;
+    deleteMode = false;
+    clearSelection();
+    render();
+  });
+
+  // Board interaction (delegated so it works after re-renders)
+  $('#board').on('click', '[data-square]', function () {
+    userTap($(this).attr('data-square'));
+  });
+
+  // Controls
+  $('#newGame').on('click', function () {
+    if (editing) exitEdit();
+    stopEngine();
+    game = new Chess();
+    clearSelection();
+    setMessage('');
+    render();
+    maybeEngineMove();
+  });
+
+  $('#flip').on('click', function () {
+    board.flip();
+  });
+
+  $('#editBtn').on('click', enterEdit);
+  $('#doneBtn').on('click', finishEdit);
+  $('#cancelBtn').on('click', exitEdit);
+
+  $('#turnBtn').on('click', function () {
+    editTurn = editTurn === 'w' ? 'b' : 'w';
+    updateTurnButton();
+  });
+
+  $('#deleteBtn').on('click', function () {
+    deleteMode = !deleteMode;
+    if (deleteMode) palettePiece = null;
+    clearSelection();
+    render();
+  });
+
+  $('#clearBtn').on('click', function () {
+    pos = {};
+    clearSelection();
+    render();
+  });
+
+  $('#startBtn').on('click', function () {
+    pos = positionFrom(new Chess());
+    editTurn = 'w';
+    updateTurnButton();
+    clearSelection();
+    render();
+  });
+
+  $('#color').on('change', function () {
+    board.orientation(playerColor() === 'w' ? 'white' : 'black');
+    if (editing) return;
+    stopEngine();
+    clearSelection();
+    render();
+    maybeEngineMove();
+  });
+
+  $('#skill').on('input', function () {
+    $('#skillVal').text($(this).val());
+  });
+  $('#skill').on('change', sendSkill);
+
+  // Start
+  buildPalette();
+  board.orientation(playerColor() === 'w' ? 'white' : 'black');
+  render();
+})();
+</script>
+</body>
+</html>

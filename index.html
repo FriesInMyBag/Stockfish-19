@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stockfish 19 Board</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.13.2/chess.js"></script>
+<style>
+  body{font-family:system-ui,sans-serif;background:#1e1e1e;color:#eee;margin:0;padding:12px}
+  .wrap{max-width:520px;margin:0 auto}
+  #board{display:grid;grid-template-columns:repeat(8,1fr);width:100%;aspect-ratio:1/1;border:2px solid #555}
+  .sq{position:relative;display:flex;align-items:center;justify-content:center;font-size:min(10vw,48px);cursor:pointer;user-select:none;-webkit-user-select:none}
+  .light{background:#f0d9b5}
+  .dark{background:#b58863}
+  .last{background:#cdd26a !important}
+  .sel{box-shadow:inset 0 0 0 4px #ffd54f}
+  .dot::after{content:"";position:absolute;width:28%;height:28%;border-radius:50%;background:rgba(0,0,0,.25)}
+  .ring::after{content:"";position:absolute;width:90%;height:90%;border-radius:50%;border:5px solid rgba(0,0,0,.25);box-sizing:border-box}
+  .coord{position:absolute;font-size:11px;font-weight:bold;opacity:.75;pointer-events:none}
+  .cr{left:3px;top:2px}
+  .cf{right:3px;bottom:1px}
+  .row{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;align-items:center}
+  button,select{background:#333;color:#eee;border:1px solid #555;border-radius:6px;padding:8px 10px;font-size:15px;cursor:pointer}
+  button:disabled{opacity:.4;cursor:default}
+  button.on{background:#2e7d32;border-color:#4caf50}
+  button.pal{width:44px;height:44px;font-size:26px;padding:0}
+  button.pal.on{background:#5c6bc0;border-color:#9fa8da}
+  #editPanel{border:1px solid #444;border-radius:8px;padding:8px;margin-top:8px}
+  #status{min-height:1.4em;font-size:14px;color:#ccc;margin-top:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="board"></div>
+  <div class="row">
+    <button id="undoBtn">Undo</button>
+    <button id="redoBtn">Redo</button>
+    <button id="editBtn">Edit</button>
+    <button id="engineBtn">Engine move</button>
+    <button id="startBtn">Start position</button>
+    <select id="think">
+      <option value="1000">1 s</option>
+      <option value="3000" selected>3 s</option>
+      <option value="8000">8 s</option>
+    </select>
+  </div>
+  <div id="editPanel" hidden>
+    <div class="row" id="palette"></div>
+    <div class="row">
+      <button id="sideBtn">Side to move: White</button>
+      <button id="clearBtn">Clear board</button>
+    </div>
+    <small>Pick a piece, then click squares to place it. Pick ✕ to remove pieces. With nothing picked, click a piece and then a square to move it.</small>
+  </div>
+  <div id="status"></div>
+</div>
+
+<script>
+const PIECES = {K:'♔',Q:'♕',R:'♖',B:'♗',N:'♘',P:'♙',k:'♚',q:'♛',r:'♜',b:'♝',n:'♞',p:'♟'};
+const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+const $ = id => document.getElementById(id);
+
+let history = [START], idx = 0;
+let board = [], turn = 'w';
+let editMode = false, palette = null, selected = null, legalTargets = [], lastMove = null;
+let engine = null, engineReady = false, engineName = '', engineCb = null;
+
+const sqName = (r, c) => 'abcdefgh'[c] + (8 - r);
+const parseSq = n => ({ c: n.charCodeAt(0) - 97, r: 8 - Number(n[1]) });
+
+function setStatus(t) { $('status').textContent = t; }
+
+function parseFen(fen) {
+  const [place, t] = fen.split(' ');
+  board = place.split('/').map(row => {
+    const out = [];
+    for (const ch of row) {
+      if (/\d/.test(ch)) for (let i = 0; i < Number(ch); i++) out.push(null);
+      else out.push(ch);
+    }
+    return out;
+  });
+  turn = t;
+}
+
+function writeFen(castling) {
+  const place = board.map(row => {
+    let s = '', empty = 0;
+    for (const p of row) {
+      if (p) { if (empty) { s += empty; empty = 0; } s += p; }
+      else empty++;
+    }
+    if (empty) s += empty;
+    return s;
+  }).join('/');
+  return `${place} ${turn} ${castling} - 0 1`;
+}
+
+function game() {
+  try {
+    const g = new Chess();
+    if (g.load(history[idx]) === false) {
+      setStatus('This position is not valid for rule checks. Fix it in edit mode.');
+      return null;
+    }
+    return g;
+  } catch (e) {
+    setStatus('This position is not valid for rule checks: ' + e.message);
+    return null;
+  }
+}
+
+function resetSel() { selected = null; legalTargets = []; lastMove = null; }
+
+function render() {
+  parseFen(history[idx]);
+  const el = $('board');
+  el.innerHTML = '';
+  for (let r = 0; r < 8; r++) {
+    for (let c = 0; c < 8; c++) {
+      const name = sqName(r, c), p = board[r][c];
+      const sq = document.createElement('div');
+      sq.className = 'sq ' + ((r + c) % 2 ? 'dark' : 'light');
+      sq.dataset.sq = name;
+      if (lastMove && (lastMove.from === name || lastMove.to === name)) sq.classList.add('last');
+      if (selected === name) sq.classList.add('sel');
+      if (legalTargets.includes(name)) sq.classList.add(p ? 'ring' : 'dot');
+      if (p) sq.textContent = PIECES[p];
+      if (c === 0) {
+        const s = document.createElement('span');
+        s.className = 'coord cr';
+        s.textContent = 8 - r;
+        sq.appendChild(s);
+      }
+      if (r === 7) {
+        const s = document.createElement('span');
+        s.className = 'coord cf';
+        s.textContent = 'abcdefgh'[c];
+        sq.appendChild(s);
+      }
+      sq.addEventListener('click', () => onSquare(name));
+      el.appendChild(sq);
+    }
+  }
+  $('undoBtn').disabled = idx === 0;
+  $('redoBtn').disabled = idx >= history.length - 1;
+  $('sideBtn').textContent = 'Side to move: ' + (turn === 'w' ? 'White' : 'Black');
+}
+
+// Saves the current board array as a new history step (used in edit mode).
+function commit(castling = '-') {
+  history = history.slice(0, idx + 1);
+  history.push(writeFen(castling));
+  idx++;
+  resetSel();
+  render();
+}
+
+function onSquare(name) {
+  if (editMode) editClick(name);
+  else playClick(name);
+}
+
+function editClick(name) {
+  const { r, c } = parseSq(name);
+  if (palette) {
+    board[r][c] = palette === 'eraser' ? null : palette;
+    commit();
+    return;
+  }
+  if (selected) {
+    if (selected === name) { selected = null; render(); return; }
+    const f = parseSq(selected);
+    board[r][c] = board[f.r][f.c];
+    board[f.r][f.c] = null;
+    commit();
+    return;
+  }
+  if (board[r][c]) { selected = name; render(); }
+}
+
+function playClick(name) {
+  if (selected && legalTargets.includes(name)) { makeMove(selected, name); return; }
+  const g = game();
+  if (!g) return;
+  const p = g.get(name);
+  if (p && p.color === g.turn()) {
+    selected = name;
+    legalTargets = g.moves({ square: name, verbose: true }).map(m => m.to);
+  } else {
+    selected = null;
+    legalTargets = [];
+  }
+  render();
+}
+
+function makeMove(from, to) {
+  const g = game();
+  if (!g) return;
+  const m = g.move({ from, to, promotion: 'q' });
+  if (!m) { setStatus('Illegal move.'); return; }
+  history = history.slice(0, idx + 1);
+  history.push(g.fen());
+  idx++;
+  resetSel();
+  lastMove = { from: m.from, to: m.to };
+  if (g.in_checkmate()) setStatus('Checkmate.');
+  else if (g.game_over()) setStatus('Game over.');
+  else if (g.in_check()) setStatus('Check.');
+  else setStatus('');
+  render();
+}
+
+function undo() { if (idx > 0) { idx--; resetSel(); render(); } }
+function redo() { if (idx < history.length - 1) { idx++; resetSel(); render(); } }
+
+function toggleEdit() {
+  editMode = !editMode;
+  palette = null;
+  resetSel();
+  $('editBtn').classList.toggle('on', editMode);
+  $('editPanel').hidden = !editMode;
+  $('engineBtn').disabled = editMode;
+  document.querySelectorAll('#palette button').forEach(b => b.classList.remove('on'));
+  setStatus(editMode ? 'Edit mode on. Pick a piece, then click squares.' : 'Edit mode off.');
+  render();
+}
+
+function buildPalette() {
+  const keys = ['K','Q','R','B','N','P','k','q','r','b','n','p','eraser'];
+  const pal = $('palette');
+  keys.forEach(k => {
+    const b = document.createElement('button');
+    b.className = 'pal';
+    b.textContent = k === 'eraser' ? '✕' : PIECES[k];
+    b.title = k === 'eraser' ? 'Remove piece' : k;
+    b.onclick = () => {
+      palette = palette === k ? null : k;
+      selected = null;
+      legalTargets = [];
+      document.querySelectorAll('#palette button').forEach(x => x.classList.remove('on'));
+      if (palette) b.classList.add('on');
+      setStatus(palette
+        ? (k === 'eraser' ? 'Eraser on. Click squares to clear them.' : 'Click squares to place this piece.')
+        : 'Move mode. Click a piece, then a square.');
+      render();
+    };
+    pal.appendChild(b);
+  });
+}
+
+// ---- Stockfish engine (UCI over a Web Worker) ----
+function startEngine() {
+  try {
+    engine = new Worker('stockfish.js');
+  } catch (e) {
+    setStatus('Engine failed to start. Put stockfish.js in the same folder and open the page over http.');
+    return;
+  }
+  engine.onmessage = e => onEngine(String(e.data));
+  engine.onerror = () => setStatus('Could not load stockfish.js. Check it is in the same folder and the page is served over http.');
+  engine.postMessage('uci');
+  engine.postMessage('isready');
+}
+
+function onEngine(line) {
+  if (line.startsWith('id name ')) engineName = line.slice(8);
+  if (line === 'readyok') {
+    engineReady = true;
+    setStatus('Engine ready: ' + (engineName || 'Stockfish'));
+  }
+  if (line.startsWith('bestmove')) {
+    const mv = line.split(' ')[1];
+    const cb = engineCb;
+    engineCb = null;
+    if (cb) cb(mv);
+  }
+}
+
+function engineMove() {
+  if (!engineReady) { setStatus('Engine is not ready yet.'); return; }
+  if (editMode) return;
+  const g = game();
+  if (!g) return;
+  if (g.game_over()) { setStatus('The game is over.'); return; }
+  setStatus('Engine thinking...');
+  engineCb = mv => applyEngineMove(mv);
+  engine.postMessage('position fen ' + history[idx]);
+  engine.postMessage('go movetime ' + $('think').value);
+}
+
+function applyEngineMove(uci) {
+  const g = game();
+  if (!g) return;
+  if (!uci || uci === '(none)') { setStatus('Engine has no move.'); return; }
+  const m = g.move({
+    from: uci.slice(0, 2),
+    to: uci.slice(2, 4),
+    promotion: uci[4] || 'q'
+  });
+  if (!m) { setStatus('Engine suggested an illegal move.'); return; }
+  history = history.slice(0, idx + 1);
+  history.push(g.fen());
+  idx++;
+  resetSel();
+  lastMove = { from: m.from, to: m.to };
+  setStatus('Engine played ' + m.san + '.');
+  render();
+}
+
+// ---- Setup ----
+buildPalette();
+$('undoBtn').onclick = undo;
+$('redoBtn').onclick = redo;
+$('editBtn').onclick = toggleEdit;
+$('engineBtn').onclick = engineMove;
+$('startBtn').onclick = () => {
+  history = history.slice(0, idx + 1);
+  history.push(START);
+  idx++;
+  resetSel();
+  render();
+};
+$('clearBtn').onclick = () => {
+  board = board.map(row => row.map(() => null));
+  commit();
+};
+$('sideBtn').onclick = () => {
+  turn = turn === 'w' ? 'b' : 'w';
+  commit();
+};
+
+render();
+startEngine();
+</script>
+</body>
+</html>
